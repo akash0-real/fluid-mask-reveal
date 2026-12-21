@@ -3,15 +3,15 @@
 [![CI](https://github.com/akash0-real/fluid-mask-reveal/actions/workflows/ci.yml/badge.svg)](https://github.com/akash0-real/fluid-mask-reveal/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](./LICENSE)
 
-Plug-and-play **zero-dependency WebGL** cursor mask-reveal effect. Move your cursor to paint an organic, fading fluid trail that reveals video, images, or animated canvas layers underneath.
+Plug-and-play **zero-dependency WebGL** cursor mask-reveal powered by a real **2D incompressible Navier-Stokes fluid simulation**. Move your cursor to inject velocity and dye that billow, curl, and contract with razor-crisp liquid edges — revealing video, images, or animated canvas layers underneath.
 
 ## Features
 
-- **Zero runtime dependencies** — pure WebGL2 (with WebGL1 fallback) and TypeScript (~8 kB gzipped).
-- **Ping-pong FBO trail** — continuous capsule SDF strokes so fast pointer movement never breaks into dots, with animated FBM edge drift and smooth contraction back to zero.
-- **Crisp organic cutout** — thresholded liquid boundary with subtle refractive UV distortion along the reveal edge.
+- **Real Eulerian fluid physics** — GPU ping-pong solver implementing Gaussian velocity/dye splats, curl & vorticity confinement, semi-Lagrangian advection (`bilerp`), divergence, Jacobi pressure projection (20 iterations), and gradient subtraction.
+- **Zero runtime dependencies** — pure WebGL2 (with WebGL1 fallback) and TypeScript.
+- **Razor-crisp liquid mask** — thresholds advected dye directly (`smoothstep(threshold, threshold + edgeWidth, dye * revealSize)`) so the organic billowing silhouette comes purely from real fluid dynamics rather than artificial static noise.
 - **Any media layer** — accepts image URLs, video URLs (`.mp4`, `.webm`, `.mov`, `.ogg`), `HTMLImageElement`, `HTMLVideoElement`, or live `HTMLCanvasElement`.
-- **Responsive & accessible** — handles `ResizeObserver`, DPR capping, pointer/touch input, `prefers-reduced-motion`, and full resource cleanup via `destroy()`.
+- **Responsive & accessible** — handles `ResizeObserver`, DPR capping, pointer/touch input, `prefers-reduced-motion`, and full GPU resource cleanup via `destroy()`.
 
 ## Quick Start
 
@@ -30,11 +30,11 @@ const reveal = new FluidMaskReveal({
   container: document.querySelector('#hero')!,
   topLayer: '/images/wordmark.png',
   bottomLayer: '/videos/sculptural-3d.mp4',
-  radius: 0.12,
-  decay: 0.955,
-  noiseStrength: 0.42,
-  edgeSoftness: 0.022,
-  distortion: 0.008,
+  splatRadius: 0.0008,
+  splatForce: 5900,
+  dyeDissipation: 0.988,
+  curlStrength: 0,
+  edgeWidth: 0.01,
 });
 
 // Later, when unmounting:
@@ -102,15 +102,18 @@ export function HeroReveal() {
 | --- | --- | --- | --- |
 | `container` | `HTMLElement` | required | Element where the WebGL canvas is mounted. |
 | `topLayer` | `LayerSource` | required | Default visible layer (`img`, `video`, `canvas`, or URL). |
-| `bottomLayer` | `LayerSource` | required | Layer revealed beneath the fluid brush trail. |
-| `radius` | `number` | `0.11` | Brush radius normalized to the viewport min dimension. |
-| `decay` | `number` | `0.955` | Trail persistence per frame (0–1, higher lasts longer). |
-| `noiseStrength` | `number` | `0.38` | Strength of organic FBM edge perturbation. |
-| `noiseScale` | `number` | `4.5` | Spatial frequency of organic noise. |
-| `edgeSoftness` | `number` | `0.025` | Feather width of the organic reveal cutoff. |
-| `threshold` | `number` | `0.28` | FBO threshold where the reveal cutout engages. |
-| `velocityScale` | `number` | `1.35` | How much pointer speed expands brush radius. |
-| `distortion` | `number` | `0.008` | Subtle edge refraction on the revealed layer. |
+| `bottomLayer` | `LayerSource` | required | Layer revealed beneath the fluid dye mask. |
+| `simResolution` | `number` | `256` | Resolution of the shorter side of the velocity/pressure grid. |
+| `dyeResolution` | `number` | `512` | Resolution of the shorter side of the dye mask grid. |
+| `velocityDissipation` | `number` | `0.962` | Per-frame velocity damping (0–1, higher = longer momentum). |
+| `dyeDissipation` | `number` | `0.988` | Per-frame dye persistence (0–1, higher = slower contraction). |
+| `pressureIterations` | `number` | `20` | Jacobi iterations used to enforce incompressibility. |
+| `curlStrength` | `number` | `0` | Vorticity confinement (`0` = smooth billows, higher = swirly curls). |
+| `splatRadius` | `number` | `0.0008` | Gaussian splat variance controlling brush width. |
+| `splatForce` | `number` | `5900` | Pointer delta multiplier driving velocity injection. |
+| `revealSize` | `number` | `3.9` | Multiplier applied to raw dye before thresholding. |
+| `threshold` | `number` | `0.5` | Dye threshold where the reveal mask engages. |
+| `edgeWidth` | `number` | `0.01` | Feather width of the liquid boundary. |
 | `fit` | `'cover' \| 'contain'` | `'cover'` | Aspect-ratio fitting mode for both layers. |
 | `dpr` | `number` | `min(devicePixelRatio, 2)` | Max pixel ratio for the WebGL canvas. |
 | `interactive` | `boolean` | `true` | Automatically bind pointer and touch events. |
@@ -120,16 +123,16 @@ export function HeroReveal() {
 
 | Method | Description |
 | --- | --- |
-| `updateOptions(partial)` | Update any effect parameter live without rebuilding WebGL state. |
+| `updateOptions(partial)` | Update any simulation or compositing parameter live. |
 | `setTopLayer(source)` | Swap the top layer at runtime. |
 | `setBottomLayer(source)` | Swap the bottom layer at runtime. |
-| `setPointer(x, y)` | Drive the brush programmatically (`0–1` normalized, bottom-left origin). |
-| `releasePointer()` | Stop painting and let the trail fade smoothly away. |
-| `clear()` | Immediately wipe the mask trail. |
-| `resize()` | Manually recompute canvas and FBO sizes. |
+| `setPointer(x, y)` | Inject pointer motion programmatically (`0–1` normalized, bottom-left origin). |
+| `releasePointer()` | Reset pointer tracking so the next move starts cleanly. |
+| `clear()` | Immediately wipe all velocity, pressure, and dye buffers. |
+| `resize()` | Manually recompute canvas and simulation buffer sizes. |
 | `pause()` / `resume()` | Pause or resume the `requestAnimationFrame` loop. |
 | `getCanvas()` | Return the underlying `HTMLCanvasElement`. |
-| `destroy()` | Clean up all WebGL buffers, textures, listeners, observers, and DOM nodes. |
+| `destroy()` | Clean up all WebGL resources, listeners, observers, and DOM nodes. |
 
 ## Local Development
 

@@ -10,11 +10,11 @@ import {
 type PresetName = 'sculptural' | 'iridescent';
 
 const DEFAULTS = {
-  radius: 0.12,
-  decay: 0.955,
-  noiseStrength: 0.42,
-  edgeSoftness: 0.022,
-  distortion: 0.008,
+  splatRadius: 0.0008,
+  splatForce: 5900,
+  dyeDissipation: 0.988,
+  curlStrength: 0,
+  edgeWidth: 0.01,
 };
 
 const mount = document.getElementById('canvas-mount')!;
@@ -47,9 +47,12 @@ const reveal = new FluidMaskReveal({
   topLayer: topWordmark,
   bottomLayer: sculptural.canvas,
   ...currentOptions,
-  threshold: 0.28,
-  noiseScale: 4.5,
-  velocityScale: 1.35,
+  simResolution: 256,
+  dyeResolution: 512,
+  velocityDissipation: 0.962,
+  pressureIterations: 20,
+  revealSize: 3.9,
+  threshold: 0.5,
   fit: 'cover',
 });
 
@@ -99,21 +102,32 @@ presetBtns.forEach((btn) => {
 
 // Slider bindings.
 const sliderKeys = [
-  'radius',
-  'decay',
-  'noiseStrength',
-  'edgeSoftness',
-  'distortion',
+  'splatRadius',
+  'splatForce',
+  'dyeDissipation',
+  'curlStrength',
+  'edgeWidth',
 ] as const;
+
+function formatValue(key: (typeof sliderKeys)[number], value: number): string {
+  switch (key) {
+    case 'splatRadius':
+      return value.toFixed(5);
+    case 'splatForce':
+    case 'curlStrength':
+      return String(Math.round(value));
+    case 'dyeDissipation':
+    case 'edgeWidth':
+      return value.toFixed(3);
+  }
+}
 
 function syncSliders(): void {
   for (const key of sliderKeys) {
     const input = document.getElementById(`ctrl-${key}`) as HTMLInputElement;
     const output = document.getElementById(`val-${key}`) as HTMLOutputElement;
     input.value = String(currentOptions[key]);
-    output.textContent = currentOptions[key].toFixed(
-      key === 'radius' || key === 'noiseStrength' ? 2 : 3,
-    );
+    output.textContent = formatValue(key, currentOptions[key]);
   }
 }
 
@@ -123,9 +137,7 @@ sliderKeys.forEach((key) => {
   input.addEventListener('input', () => {
     const value = Number(input.value);
     currentOptions = { ...currentOptions, [key]: value };
-    output.textContent = value.toFixed(
-      key === 'radius' || key === 'noiseStrength' ? 2 : 3,
-    );
+    output.textContent = formatValue(key, value);
     reveal.updateOptions({ [key]: value });
   });
 });
@@ -189,11 +201,11 @@ const reveal = new FluidMaskReveal({
   container: document.querySelector('#hero'),
   topLayer: '/path/to/top.png',
   bottomLayer: '/path/to/reveal.mp4',
-  radius: ${currentOptions.radius},
-  decay: ${currentOptions.decay},
-  noiseStrength: ${currentOptions.noiseStrength},
-  edgeSoftness: ${currentOptions.edgeSoftness},
-  distortion: ${currentOptions.distortion},
+  splatRadius: ${currentOptions.splatRadius},
+  splatForce: ${currentOptions.splatForce},
+  dyeDissipation: ${currentOptions.dyeDissipation},
+  curlStrength: ${currentOptions.curlStrength},
+  edgeWidth: ${currentOptions.edgeWidth},
 });`;
 
   try {

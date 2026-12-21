@@ -84,76 +84,76 @@
             <div class="sliders">
               <label class="slider-row">
                 <span class="slider-meta">
-                  <span>Radius</span>
-                  <output id="val-radius">0.12</output>
+                  <span>Splat Radius</span>
+                  <output id="val-splatRadius">0.00080</output>
                 </span>
                 <input
-                  id="ctrl-radius"
+                  id="ctrl-splatRadius"
                   type="range"
-                  min="0.04"
-                  max="0.28"
-                  step="0.005"
-                  value="0.12"
+                  min="0.00005"
+                  max="0.0025"
+                  step="0.00005"
+                  value="0.0008"
                 />
               </label>
 
               <label class="slider-row">
                 <span class="slider-meta">
-                  <span>Decay</span>
-                  <output id="val-decay">0.955</output>
+                  <span>Fluid Force</span>
+                  <output id="val-splatForce">5900</output>
                 </span>
                 <input
-                  id="ctrl-decay"
+                  id="ctrl-splatForce"
                   type="range"
-                  min="0.88"
-                  max="0.99"
-                  step="0.002"
-                  value="0.955"
+                  min="1000"
+                  max="12000"
+                  step="100"
+                  value="5900"
                 />
               </label>
 
               <label class="slider-row">
                 <span class="slider-meta">
-                  <span>Noise</span>
-                  <output id="val-noiseStrength">0.42</output>
+                  <span>Dye Decay</span>
+                  <output id="val-dyeDissipation">0.988</output>
                 </span>
                 <input
-                  id="ctrl-noiseStrength"
+                  id="ctrl-dyeDissipation"
                   type="range"
-                  min="0"
-                  max="1"
-                  step="0.02"
-                  value="0.42"
-                />
-              </label>
-
-              <label class="slider-row">
-                <span class="slider-meta">
-                  <span>Softness</span>
-                  <output id="val-edgeSoftness">0.022</output>
-                </span>
-                <input
-                  id="ctrl-edgeSoftness"
-                  type="range"
-                  min="0.004"
-                  max="0.18"
-                  step="0.002"
-                  value="0.022"
-                />
-              </label>
-
-              <label class="slider-row">
-                <span class="slider-meta">
-                  <span>Distortion</span>
-                  <output id="val-distortion">0.008</output>
-                </span>
-                <input
-                  id="ctrl-distortion"
-                  type="range"
-                  min="0"
-                  max="0.04"
+                  min="0.94"
+                  max="0.996"
                   step="0.001"
-                  value="0.008"
+                  value="0.988"
+                />
+              </label>
+
+              <label class="slider-row">
+                <span class="slider-meta">
+                  <span>Vorticity</span>
+                  <output id="val-curlStrength">0</output>
+                </span>
+                <input
+                  id="ctrl-curlStrength"
+                  type="range"
+                  min="0"
+                  max="35"
+                  step="1"
+                  value="0"
+                />
+              </label>
+
+              <label class="slider-row">
+                <span class="slider-meta">
+                  <span>Edge Width</span>
+                  <output id="val-edgeWidth">0.010</output>
+                </span>
+                <input
+                  id="ctrl-edgeWidth"
+                  type="range"
+                  min="0.005"
+                  max="0.25"
+                  step="0.005"
+                  value="0.01"
                 />
               </label>
             </div>
