@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>fluid-mask-reveal — Interactive WebGL Mask Reveal</title>
+    <meta
+      name="description"
+      content="Plug-and-play zero-dependency WebGL cursor mask-reveal effect. Paint an organic, fading fluid trail to reveal video, images, or 3D layers underneath."
+    />
+    <link rel="stylesheet" href="./demo/style.css" />
+  </head>
+  <body>
+    <main class="stage" id="stage" aria-label="Interactive fluid mask reveal hero">
+      <div class="canvas-mount" id="canvas-mount"></div>
+
+      <header class="hud hud-top">
+        <div class="brand-copy">
+          <p class="eyebrow">fluid-mask-reveal</p>
+          <p class="tagline">
+            Zero-dependency WebGL cursor mask.<br />
+            Move across the wordmark to peel it back.
+          </p>
+        </div>
+
+        <nav class="top-links" aria-label="Links">
+          <a
+            class="pill-link"
+            href="https://github.com/akash0-real/fluid-mask-reveal"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GitHub
+            <span aria-hidden="true">↗</span>
+          </a>
+        </nav>
+      </header>
+
+      <footer class="hud hud-bottom">
+        <div class="hint">
+          <span class="hint-dot" aria-hidden="true"></span>
+          <span>Hover / drag to reveal</span>
+        </div>
+
+        <div class="controls-wrap">
+          <button
+            type="button"
+            class="controls-toggle"
+            id="controls-toggle"
+            aria-expanded="false"
+            aria-controls="controls-panel"
+          >
+            Controls
+            <span class="toggle-icon" aria-hidden="true">+</span>
+          </button>
+
+          <section
+            class="controls-panel"
+            id="controls-panel"
+            aria-label="Effect controls"
+            hidden
+          >
+            <div class="panel-header">
+              <h2>Parameters</h2>
+              <button type="button" class="text-btn" id="reset-btn">Reset</button>
+            </div>
+
+            <div class="control-group">
+              <span class="control-label">Preset</span>
+              <div class="segmented" role="group" aria-label="Layer presets">
+                <button
+                  type="button"
+                  class="seg-btn is-active"
+                  data-preset="sculptural"
+                >
+                  Sculptural 3D
+                </button>
+                <button type="button" class="seg-btn" data-preset="iridescent">
+                  Iridescent
+                </button>
+              </div>
+            </div>
+
+            <div class="sliders">
+              <label class="slider-row">
+                <span class="slider-meta">
+                  <span>Radius</span>
+                  <output id="val-radius">0.12</output>
+                </span>
+                <input
+                  id="ctrl-radius"
+                  type="range"
+                  min="0.04"
+                  max="0.28"
+                  step="0.005"
+                  value="0.12"
+                />
+              </label>
+
+              <label class="slider-row">
+                <span class="slider-meta">
+                  <span>Decay</span>
+                  <output id="val-decay">0.955</output>
+                </span>
+                <input
+                  id="ctrl-decay"
+                  type="range"
+                  min="0.88"
+                  max="0.99"
+                  step="0.002"
+                  value="0.955"
+                />
+              </label>
+
+              <label class="slider-row">
+                <span class="slider-meta">
+                  <span>Noise</span>
+                  <output id="val-noiseStrength">0.42</output>
+                </span>
+                <input
+                  id="ctrl-noiseStrength"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.02"
+                  value="0.42"
+                />
+              </label>
+
+              <label class="slider-row">
+                <span class="slider-meta">
+                  <span>Softness</span>
+                  <output id="val-edgeSoftness">0.022</output>
+                </span>
+                <input
+                  id="ctrl-edgeSoftness"
+                  type="range"
+                  min="0.004"
+                  max="0.18"
+                  step="0.002"
+                  value="0.022"
+                />
+              </label>
+
+              <label class="slider-row">
+                <span class="slider-meta">
+                  <span>Distortion</span>
+                  <output id="val-distortion">0.008</output>
+                </span>
+                <input
+                  id="ctrl-distortion"
+                  type="range"
+                  min="0"
+                  max="0.04"
+                  step="0.001"
+                  value="0.008"
+                />
+              </label>
+            </div>
+
+            <div class="control-group upload-group">
+              <span class="control-label">Custom media</span>
+              <div class="upload-row">
+                <label class="upload-btn">
+                  Top layer
+                  <input
+                    id="upload-top"
+                    type="file"
+                    accept="image/*,video/*"
+                    hidden
+                  />
+                </label>
+                <label class="upload-btn">
+                  Bottom layer
+                  <input
+                    id="upload-bottom"
+                    type="file"
+                    accept="image/*,video/*"
+                    hidden
+                  />
+                </label>
+              </div>
+            </div>
+
+            <button type="button" class="copy-btn" id="copy-config-btn">
+              Copy Config
+            </button>
+          </section>
+        </div>
+      </footer>
+    </main>
+
+    <script type="module" src="./demo/main.ts"></script>
+  </body>
+</html>
