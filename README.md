@@ -63,8 +63,16 @@ Pointer move ──▶ Gaussian Velocity & Dye Splat
 
 ### 1. Install
 
+Install directly from GitHub (builds `dist/` automatically via `prepare`):
+
 ```bash
-npm install fluid-mask-reveal
+npm install github:akash0-real/fluid-mask-reveal
+```
+
+Or pin a specific release tag:
+
+```bash
+npm install github:akash0-real/fluid-mask-reveal#v0.1.0
 ```
 
 ### 2. Vanilla JS / TypeScript
@@ -109,14 +117,15 @@ export function HeroReveal() {
 }
 ```
 
-### 4. Plain HTML / CDN / Webflow (UMD)
+### 4. Plain HTML / CDN / Webflow (ESM)
 
 ```html
 <div id="hero" style="width: 100vw; height: 100vh;"></div>
 
-<script src="https://unpkg.com/fluid-mask-reveal/dist/fluid-mask-reveal.umd.js"></script>
-<script>
-  new FluidMaskReveal.FluidMaskReveal({
+<script type="module">
+  import { FluidMaskReveal } from 'https://esm.sh/gh/akash0-real/fluid-mask-reveal';
+
+  new FluidMaskReveal({
     container: document.getElementById('hero'),
     topLayer: '/images/top.png',
     bottomLayer: '/videos/reveal.mp4',

@@ -38,7 +38,8 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "vite build && tsc --emitDeclarationOnly --declaration --outDir dist",
-    "build:demo": "vite build --config vite.demo.config.ts"
+    "build:demo": "vite build --config vite.demo.config.ts",
+    "prepare": "npm run build"
   },
   "devDependencies": {
     "typescript": "^5.8.2",
