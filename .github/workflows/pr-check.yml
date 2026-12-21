@@ -1,0 +1,133 @@
+name: PR Semantic Title & Auto-Label
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  semantic-title:
+    name: Validate PR Title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            docs
+            style
+            refactor
+            perf
+            test
+            build
+            ci
+            chore
+            revert
+          requireScope: false
+
+  auto-label:
+    name: Auto-Label PR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply type and scope labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const title = (pr.title || '').trim();
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const prNumber = pr.number;
+
+            const LABEL_META = {
+              'type: feat': { color: '0e8a16', description: 'New feature or enhancement' },
+              'type: fix': { color: 'd73a4a', description: 'Bug fix' },
+              'type: perf': { color: '1d76db', description: 'Performance improvement' },
+              'type: refactor': { color: '5319e7', description: 'Code refactoring' },
+              'type: docs': { color: '0075ca', description: 'Documentation changes' },
+              'type: ci': { color: 'fbca04', description: 'CI / workflow automation' },
+              'type: chore': { color: 'cfd3d7', description: 'Maintenance or tooling chore' },
+              'type: test': { color: 'bfd4f2', description: 'Tests' },
+              'type: breaking': { color: 'b60205', description: 'Breaking API change' },
+              'area: core': { color: '111111', description: 'Core WebGL library (src/)' },
+              'area: demo': { color: '6f42c1', description: 'Interactive demo (demo/, index.html)' },
+            };
+
+            const desired = new Set();
+
+            // 1. Parse Conventional Commit prefix from PR title
+            const match = title.match(/^([a-z]+)(\([^)]+\))?(!)?:\s+/i);
+            if (match) {
+              const type = match[1].toLowerCase();
+              const breaking = Boolean(match[3]);
+              const typeMap = {
+                feat: 'type: feat',
+                fix: 'type: fix',
+                perf: 'type: perf',
+                refactor: 'type: refactor',
+                docs: 'type: docs',
+                ci: 'type: ci',
+                chore: 'type: chore',
+                build: 'type: chore',
+                style: 'type: refactor',
+                test: 'type: test',
+              };
+              if (typeMap[type]) desired.add(typeMap[type]);
+              if (breaking) desired.add('type: breaking');
+            }
+
+            // 2. Inspect changed files to add area labels
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+            });
+
+            for (const f of files) {
+              if (f.filename.startsWith('src/')) desired.add('area: core');
+              if (f.filename.startsWith('demo/') || f.filename === 'index.html') {
+                desired.add('area: demo');
+              }
+              if (f.filename.startsWith('.github/')) desired.add('type: ci');
+              if (f.filename.endsWith('.md')) desired.add('type: docs');
+            }
+
+            // Ensure every desired label exists in the repository
+            for (const name of desired) {
+              const meta = LABEL_META[name];
+              if (!meta) continue;
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+              } catch (err) {
+                if (err.status === 404) {
+                  await github.rest.issues.createLabel({
+                    owner,
+                    repo,
+                    name,
+                    color: meta.color,
+                    description: meta.description,
+                  });
+                }
+              }
+            }
+
+            if (desired.size > 0) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number: prNumber,
+                labels: Array.from(desired),
+              });
+            }
