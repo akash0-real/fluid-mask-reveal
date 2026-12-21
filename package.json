@@ -1,0 +1,47 @@
+{
+  "name": "fluid-mask-reveal",
+  "version": "0.1.0",
+  "description": "Plug-and-play WebGL cursor mask-reveal effect. Paint an organic, fading fluid trail to reveal video, images, or 3D layers underneath.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/akash0-real/fluid-mask-reveal.git"
+  },
+  "keywords": [
+    "webgl",
+    "glsl",
+    "shader",
+    "cursor-effect",
+    "mask-reveal",
+    "fluid",
+    "creative-coding",
+    "interactive",
+    "zero-dependency"
+  ],
+  "main": "./dist/fluid-mask-reveal.umd.js",
+  "module": "./dist/fluid-mask-reveal.es.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/fluid-mask-reveal.es.js",
+      "require": "./dist/fluid-mask-reveal.umd.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build && tsc --emitDeclarationOnly --declaration --outDir dist",
+    "build:demo": "vite build --config vite.demo.config.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
