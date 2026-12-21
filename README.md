@@ -30,7 +30,7 @@ const reveal = new FluidMaskReveal({
   container: document.querySelector('#hero')!,
   topLayer: '/images/wordmark.png',
   bottomLayer: '/videos/sculptural-3d.mp4',
-  splatRadius: 0.0008,
+  splatRadius: 0.00015,
   splatForce: 5900,
   dyeDissipation: 0.988,
   curlStrength: 0,
@@ -109,7 +109,7 @@ export function HeroReveal() {
 | `dyeDissipation` | `number` | `0.988` | Per-frame dye persistence (0–1, higher = slower contraction). |
 | `pressureIterations` | `number` | `20` | Jacobi iterations used to enforce incompressibility. |
 | `curlStrength` | `number` | `0` | Vorticity confinement (`0` = smooth billows, higher = swirly curls). |
-| `splatRadius` | `number` | `0.0008` | Gaussian splat variance controlling brush width. |
+| `splatRadius` | `number` | `0.00015` | Gaussian splat variance controlling brush width. |
 | `splatForce` | `number` | `5900` | Pointer delta multiplier driving velocity injection. |
 | `revealSize` | `number` | `3.9` | Multiplier applied to raw dye before thresholding. |
 | `threshold` | `number` | `0.5` | Dye threshold where the reveal mask engages. |

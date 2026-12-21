@@ -10,7 +10,7 @@ import {
 type PresetName = 'sculptural' | 'iridescent';
 
 const DEFAULTS = {
-  splatRadius: 0.0008,
+  splatRadius: 0.00015,
   splatForce: 5900,
   dyeDissipation: 0.988,
   curlStrength: 0,

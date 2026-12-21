@@ -25,7 +25,7 @@ export interface FluidMaskRevealOptions {
   pressureIterations?: number;
   /** Vorticity confinement strength (`0` = pure smooth billows, higher = swirly curls). Default: `0`. */
   curlStrength?: number;
-  /** Gaussian splat variance controlling brush width. Default: `0.0008`. */
+  /** Gaussian splat variance controlling brush width. Default: `0.00015`. */
   splatRadius?: number;
   /** Pointer delta multiplier driving fluid velocity injection. Default: `5900`. */
   splatForce?: number;

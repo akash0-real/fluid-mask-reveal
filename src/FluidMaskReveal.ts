@@ -61,7 +61,7 @@ const DEFAULT_CONFIG: ResolvedConfig = {
   dyeDissipation: 0.988,
   pressureIterations: 20,
   curlStrength: 0,
-  splatRadius: 0.0008,
+  splatRadius: 0.00015,
   splatForce: 5900,
   revealSize: 3.9,
   threshold: 0.5,
@@ -661,7 +661,7 @@ export class FluidMaskReveal {
     this.drawToTarget(splatProg, this.velocity.write);
     this.velocity.swap();
 
-    // 2. Dye splat (generous clamp so puffs billow richly without lingering forever).
+    // 2. Dye splat (unclamped-like headroom so splashes billow richly).
     this.bindTexture(0, this.dye.read.texture, splatProg.uniforms.uTarget);
     gl.uniform3f(
       splatProg.uniforms.uColor,
@@ -669,7 +669,7 @@ export class FluidMaskReveal {
       dyeStrength,
       dyeStrength,
     );
-    gl.uniform1f(splatProg.uniforms.uClampMax, 2.2);
+    gl.uniform1f(splatProg.uniforms.uClampMax, 3.0);
     this.drawToTarget(splatProg, this.dye.write);
     this.dye.swap();
   }
@@ -678,23 +678,21 @@ export class FluidMaskReveal {
     if (!this.pointerMovedThisFrame) return;
     this.pointerMovedThisFrame = false;
 
-    const dx = this.pointerX - this.prevPointerX;
-    const dy = this.pointerY - this.prevPointerY;
+    let dx = this.pointerX - this.prevPointerX;
+    let dy = this.pointerY - this.prevPointerY;
     const dist = Math.hypot(dx, dy);
 
-    if (dist > 0.0004) {
-      // Sub-step long jumps so fast mouse sweeps stay continuous.
-      const steps = Math.min(8, Math.max(1, Math.ceil(dist / 0.022)));
-      const stepDx = dx / steps;
-      const stepDy = dy / steps;
-      const dyePerStep = 0.85 / Math.sqrt(steps);
-
-      for (let i = 1; i <= steps; i++) {
-        const t = i / steps;
-        const sx = this.prevPointerX + dx * t;
-        const sy = this.prevPointerY + dy * t;
-        this.splat(sx, sy, stepDx, stepDy, dyePerStep);
+    if (dist > 0.0002) {
+      // Clamp extreme single-frame teleports (e.g. cursor entering viewport) while
+      // preserving full energetic flick velocity.
+      const maxDelta = 0.16;
+      if (dist > maxDelta) {
+        const scale = maxDelta / dist;
+        dx *= scale;
+        dy *= scale;
       }
+
+      this.splat(this.pointerX, this.pointerY, dx, dy, 1.0);
     }
 
     this.prevPointerX = this.pointerX;
@@ -735,10 +733,11 @@ export class FluidMaskReveal {
       this.velocity.swap();
     }
 
-    // 3. Semi-Lagrangian velocity advection
+    // 3. Semi-Lagrangian velocity advection (frame-normalized dt ≈ 1.0 at 60fps for juicy splash momentum)
+    const advectionDt = dt * 60;
     const velDissip = Math.pow(
       Math.max(0.1, Math.min(0.9999, this.config.velocityDissipation)),
-      dt * 60,
+      advectionDt,
     );
     gl.useProgram(this.advectionProg.program);
     gl.uniform2f(
@@ -751,7 +750,7 @@ export class FluidMaskReveal {
       this.velocity.texelSizeX,
       this.velocity.texelSizeY,
     );
-    gl.uniform1f(this.advectionProg.uniforms.uDt, dt);
+    gl.uniform1f(this.advectionProg.uniforms.uDt, advectionDt);
     gl.uniform1f(this.advectionProg.uniforms.uDissipation, velDissip);
     this.bindTexture(
       0,
@@ -772,7 +771,12 @@ export class FluidMaskReveal {
       : this.config.dyeDissipation;
     const dyeDissip = Math.pow(
       Math.max(0.1, Math.min(0.9999, dyeDecayBase)),
-      dt * 60,
+      advectionDt,
+    );
+    gl.uniform2f(
+      this.advectionProg.uniforms.uVelTexelSize,
+      this.dye.texelSizeX,
+      this.dye.texelSizeY,
     );
     gl.uniform2f(
       this.advectionProg.uniforms.uSourceTexelSize,
