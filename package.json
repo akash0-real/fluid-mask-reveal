@@ -1,6 +1,6 @@
 {
   "name": "fluid-mask-reveal",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Plug-and-play WebGL cursor mask-reveal effect. Paint an organic, fading fluid trail to reveal video, images, or 3D layers underneath.",
   "type": "module",
   "license": "MIT",
