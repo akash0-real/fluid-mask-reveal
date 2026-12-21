@@ -11,24 +11,30 @@ export interface FluidMaskRevealOptions {
   container: HTMLElement;
   /** Top (default visible) layer: image/video element, canvas, or URL string. */
   topLayer: LayerSource;
-  /** Bottom (revealed on hover/brush) layer: image/video element, canvas, or URL string. */
+  /** Bottom (revealed by fluid dye) layer: image/video element, canvas, or URL string. */
   bottomLayer: LayerSource;
-  /** Normalized brush radius relative to the viewport min dimension. Default: `0.11`. */
-  radius?: number;
-  /** Per-frame mask decay factor (0–1, higher = longer trail). Default: `0.955`. */
-  decay?: number;
-  /** Strength of organic FBM noise perturbing the brush edge. Default: `0.38`. */
-  noiseStrength?: number;
-  /** Spatial frequency of the organic edge noise. Default: `4.5`. */
-  noiseScale?: number;
-  /** Softness (feather width) of the organic reveal cutoff. Default: `0.025`. */
-  edgeSoftness?: number;
-  /** Mask threshold where the organic cutout snaps in (0–1). Default: `0.28`. */
+  /** Resolution of the shorter side of the velocity/pressure grid. Default: `256`. */
+  simResolution?: number;
+  /** Resolution of the shorter side of the dye mask grid. Default: `512`. */
+  dyeResolution?: number;
+  /** Per-frame velocity damping (0–1, higher = longer momentum). Default: `0.962`. */
+  velocityDissipation?: number;
+  /** Per-frame dye persistence (0–1, higher = slower contraction/fade). Default: `0.988`. */
+  dyeDissipation?: number;
+  /** Number of Jacobi pressure projection iterations per frame. Default: `20`. */
+  pressureIterations?: number;
+  /** Vorticity confinement strength (`0` = pure smooth billows, higher = swirly curls). Default: `0`. */
+  curlStrength?: number;
+  /** Gaussian splat variance controlling brush width. Default: `0.0008`. */
+  splatRadius?: number;
+  /** Pointer delta multiplier driving fluid velocity injection. Default: `5900`. */
+  splatForce?: number;
+  /** Multiplier applied to raw dye before thresholding. Default: `3.9`. */
+  revealSize?: number;
+  /** Dye threshold where the reveal mask snaps in. Default: `0.5`. */
   threshold?: number;
-  /** How much pointer velocity widens the brush stroke. Default: `1.35`. */
-  velocityScale?: number;
-  /** Subtle liquid refraction displacement on the revealed layer edge. Default: `0.008`. */
-  distortion?: number;
+  /** Feather width of the reveal boundary (`0.01` = razor-crisp liquid edge). Default: `0.01`. */
+  edgeWidth?: number;
   /** Object-fit strategy for both layers. Default: `'cover'`. */
   fit?: FitMode;
   /** Maximum device pixel ratio for the composite canvas. Default: `Math.min(devicePixelRatio, 2)`. */
@@ -61,9 +67,9 @@ export interface TextLayerOptions {
   fontWeight?: number | string;
   /** Relative font size factor based on canvas width. Default: `0.21`. */
   fontSizeRatio?: number;
-  /** Letter spacing in pixels (scaled relative to font size). Default: `-0.045`. */
+  /** Letter spacing relative to font size. Default: `-0.045`. */
   letterSpacingRatio?: number;
-  /** Optional subtle vertical stagger per glyph (fraction of font size). Default: `0.025`. */
+  /** Subtle vertical stagger per glyph (fraction of font size). Default: `0.025`. */
   stagger?: number;
   /** Optional uppercase transform. Default: `false`. */
   uppercase?: boolean;

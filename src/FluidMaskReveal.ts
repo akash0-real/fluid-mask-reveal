@@ -1,21 +1,33 @@
 import {
   bindLayerSource,
+  createDoubleFramebuffer,
   createFramebufferTarget,
   createFullscreenQuad,
   createMediaTextureState,
   createProgram,
   createWebGLContext,
+  deleteDoubleFramebuffer,
   deleteFramebufferTarget,
   disposeOwnedMedia,
+  getFloatTextureFormat,
   uploadElementToTexture,
+  type DoubleFramebufferTarget,
+  type FloatTextureFormat,
   type FramebufferTarget,
   type GLContext,
   type MediaTextureState,
 } from './gl-utils';
 import {
+  ADVECTION_FRAGMENT_SHADER,
+  CLEAR_FRAGMENT_SHADER,
   COMPOSITE_FRAGMENT_SHADER,
-  MASK_UPDATE_FRAGMENT_SHADER,
+  CURL_FRAGMENT_SHADER,
+  DIVERGENCE_FRAGMENT_SHADER,
+  GRADIENT_SUBTRACT_FRAGMENT_SHADER,
+  PRESSURE_FRAGMENT_SHADER,
+  SPLAT_FRAGMENT_SHADER,
   VERTEX_SHADER,
+  VORTICITY_FRAGMENT_SHADER,
 } from './shaders';
 import type {
   FitMode,
@@ -25,14 +37,17 @@ import type {
 } from './types';
 
 interface ResolvedConfig {
-  radius: number;
-  decay: number;
-  noiseStrength: number;
-  noiseScale: number;
-  edgeSoftness: number;
+  simResolution: number;
+  dyeResolution: number;
+  velocityDissipation: number;
+  dyeDissipation: number;
+  pressureIterations: number;
+  curlStrength: number;
+  splatRadius: number;
+  splatForce: number;
+  revealSize: number;
   threshold: number;
-  velocityScale: number;
-  distortion: number;
+  edgeWidth: number;
   fit: FitMode;
   dpr: number;
   interactive: boolean;
@@ -40,68 +55,67 @@ interface ResolvedConfig {
 }
 
 const DEFAULT_CONFIG: ResolvedConfig = {
-  radius: 0.11,
-  decay: 0.955,
-  noiseStrength: 0.38,
-  noiseScale: 4.5,
-  edgeSoftness: 0.025,
-  threshold: 0.28,
-  velocityScale: 1.35,
-  distortion: 0.008,
+  simResolution: 256,
+  dyeResolution: 512,
+  velocityDissipation: 0.962,
+  dyeDissipation: 0.988,
+  pressureIterations: 20,
+  curlStrength: 0,
+  splatRadius: 0.0008,
+  splatForce: 5900,
+  revealSize: 3.9,
+  threshold: 0.5,
+  edgeWidth: 0.01,
   fit: 'cover',
   dpr: 2,
   interactive: true,
   reducedMotion: 'respect',
 };
 
-interface MaskUniforms {
-  uPrevMask: WebGLUniformLocation | null;
-  uPointer: WebGLUniformLocation | null;
-  uPrevPointer: WebGLUniformLocation | null;
-  uAspect: WebGLUniformLocation | null;
-  uRadius: WebGLUniformLocation | null;
-  uDecay: WebGLUniformLocation | null;
-  uTime: WebGLUniformLocation | null;
-  uActive: WebGLUniformLocation | null;
-  uNoiseStrength: WebGLUniformLocation | null;
-  uNoiseScale: WebGLUniformLocation | null;
-  uVelocity: WebGLUniformLocation | null;
-  uVelocityScale: WebGLUniformLocation | null;
+interface ShaderProgram {
+  program: WebGLProgram;
+  posLoc: number;
+  uniforms: Record<string, WebGLUniformLocation | null>;
 }
 
-interface CompositeUniforms {
-  uTopTexture: WebGLUniformLocation | null;
-  uBottomTexture: WebGLUniformLocation | null;
-  uMaskTexture: WebGLUniformLocation | null;
-  uResolution: WebGLUniformLocation | null;
-  uMaskTexel: WebGLUniformLocation | null;
-  uTopSize: WebGLUniformLocation | null;
-  uBottomSize: WebGLUniformLocation | null;
-  uFit: WebGLUniformLocation | null;
-  uTime: WebGLUniformLocation | null;
-  uThreshold: WebGLUniformLocation | null;
-  uEdgeSoftness: WebGLUniformLocation | null;
-  uNoiseStrength: WebGLUniformLocation | null;
-  uNoiseScale: WebGLUniformLocation | null;
-  uDistortion: WebGLUniformLocation | null;
+function buildShaderProgram(
+  gl: GLContext,
+  fragSource: string,
+  uniformNames: string[],
+): ShaderProgram {
+  const program = createProgram(gl, VERTEX_SHADER, fragSource);
+  const posLoc = gl.getAttribLocation(program, 'aPosition');
+  const uniforms: Record<string, WebGLUniformLocation | null> = {};
+  for (const name of uniformNames) {
+    uniforms[name] = gl.getUniformLocation(program, name);
+  }
+  return { program, posLoc, uniforms };
 }
 
 export class FluidMaskReveal {
   private readonly container: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: GLContext;
+  private readonly floatFormat: FloatTextureFormat;
   private config: ResolvedConfig;
 
   private readonly quadBuffer: WebGLBuffer;
-  private readonly maskProgram: WebGLProgram;
-  private readonly compositeProgram: WebGLProgram;
-  private readonly maskPosLoc: number;
-  private readonly compositePosLoc: number;
-  private readonly maskUniforms: MaskUniforms;
-  private readonly compositeUniforms: CompositeUniforms;
+  private readonly splatProg: ShaderProgram;
+  private readonly clearProg: ShaderProgram;
+  private readonly curlProg: ShaderProgram;
+  private readonly vorticityProg: ShaderProgram;
+  private readonly divergenceProg: ShaderProgram;
+  private readonly pressureProg: ShaderProgram;
+  private readonly gradientSubtractProg: ShaderProgram;
+  private readonly advectionProg: ShaderProgram;
+  private readonly compositeProg: ShaderProgram;
 
-  private fboA: FramebufferTarget;
-  private fboB: FramebufferTarget;
+  private velocity: DoubleFramebufferTarget;
+  private pressure: DoubleFramebufferTarget;
+  private dye: DoubleFramebufferTarget;
+  private divergence: FramebufferTarget;
+  private curl: FramebufferTarget;
+
   private readonly topState: MediaTextureState;
   private readonly bottomState: MediaTextureState;
 
@@ -109,7 +123,6 @@ export class FluidMaskReveal {
   private rafId: number | null = null;
   private destroyed = false;
   private paused = false;
-  private startTime = performance.now();
   private lastFrameTime = performance.now();
   private width = 1;
   private height = 1;
@@ -118,11 +131,8 @@ export class FluidMaskReveal {
   private pointerY = 0.5;
   private prevPointerX = 0.5;
   private prevPointerY = 0.5;
-  private targetPointerX = 0.5;
-  private targetPointerY = 0.5;
-  private pointerActive = false;
   private hasPointerMoved = false;
-  private velocity = 0;
+  private pointerMovedThisFrame = false;
 
   private reducedMotionQuery: MediaQueryList | null = null;
   private prefersReducedMotion = false;
@@ -131,21 +141,25 @@ export class FluidMaskReveal {
   constructor(options: FluidMaskRevealOptions) {
     this.container = options.container;
     this.config = {
-      ...DEFAULT_CONFIG,
+      simResolution: options.simResolution ?? DEFAULT_CONFIG.simResolution,
+      dyeResolution: options.dyeResolution ?? DEFAULT_CONFIG.dyeResolution,
+      velocityDissipation:
+        options.velocityDissipation ?? DEFAULT_CONFIG.velocityDissipation,
+      dyeDissipation: options.dyeDissipation ?? DEFAULT_CONFIG.dyeDissipation,
+      pressureIterations:
+        options.pressureIterations ?? DEFAULT_CONFIG.pressureIterations,
+      curlStrength: options.curlStrength ?? DEFAULT_CONFIG.curlStrength,
+      splatRadius: options.splatRadius ?? DEFAULT_CONFIG.splatRadius,
+      splatForce: options.splatForce ?? DEFAULT_CONFIG.splatForce,
+      revealSize: options.revealSize ?? DEFAULT_CONFIG.revealSize,
+      threshold: options.threshold ?? DEFAULT_CONFIG.threshold,
+      edgeWidth: options.edgeWidth ?? DEFAULT_CONFIG.edgeWidth,
+      fit: options.fit ?? DEFAULT_CONFIG.fit,
       dpr:
         options.dpr ??
         (typeof window !== 'undefined'
           ? Math.min(window.devicePixelRatio || 1, 2)
           : 1),
-      radius: options.radius ?? DEFAULT_CONFIG.radius,
-      decay: options.decay ?? DEFAULT_CONFIG.decay,
-      noiseStrength: options.noiseStrength ?? DEFAULT_CONFIG.noiseStrength,
-      noiseScale: options.noiseScale ?? DEFAULT_CONFIG.noiseScale,
-      edgeSoftness: options.edgeSoftness ?? DEFAULT_CONFIG.edgeSoftness,
-      threshold: options.threshold ?? DEFAULT_CONFIG.threshold,
-      velocityScale: options.velocityScale ?? DEFAULT_CONFIG.velocityScale,
-      distortion: options.distortion ?? DEFAULT_CONFIG.distortion,
-      fit: options.fit ?? DEFAULT_CONFIG.fit,
       interactive: options.interactive ?? DEFAULT_CONFIG.interactive,
       reducedMotion: options.reducedMotion ?? DEFAULT_CONFIG.reducedMotion,
     };
@@ -163,59 +177,109 @@ export class FluidMaskReveal {
       throw new Error('[FluidMaskReveal] WebGL is not supported in this browser.');
     }
     this.gl = gl;
+    this.floatFormat = getFloatTextureFormat(gl);
 
     this.quadBuffer = createFullscreenQuad(gl);
-    this.maskProgram = createProgram(gl, VERTEX_SHADER, MASK_UPDATE_FRAGMENT_SHADER);
-    this.compositeProgram = createProgram(
+
+    this.splatProg = buildShaderProgram(gl, SPLAT_FRAGMENT_SHADER, [
+      'uTarget',
+      'uAspectRatio',
+      'uPoint',
+      'uColor',
+      'uRadius',
+      'uClampMax',
+    ]);
+    this.clearProg = buildShaderProgram(gl, CLEAR_FRAGMENT_SHADER, [
+      'uTexture',
+      'uValue',
+    ]);
+    this.curlProg = buildShaderProgram(gl, CURL_FRAGMENT_SHADER, [
+      'uVelocity',
+      'uTexelSize',
+    ]);
+    this.vorticityProg = buildShaderProgram(gl, VORTICITY_FRAGMENT_SHADER, [
+      'uVelocity',
+      'uCurl',
+      'uTexelSize',
+      'uCurlStrength',
+      'uDt',
+    ]);
+    this.divergenceProg = buildShaderProgram(gl, DIVERGENCE_FRAGMENT_SHADER, [
+      'uVelocity',
+      'uTexelSize',
+    ]);
+    this.pressureProg = buildShaderProgram(gl, PRESSURE_FRAGMENT_SHADER, [
+      'uPressure',
+      'uDivergence',
+      'uTexelSize',
+    ]);
+    this.gradientSubtractProg = buildShaderProgram(
       gl,
-      VERTEX_SHADER,
-      COMPOSITE_FRAGMENT_SHADER,
+      GRADIENT_SUBTRACT_FRAGMENT_SHADER,
+      ['uPressure', 'uVelocity', 'uTexelSize'],
     );
-
-    this.maskPosLoc = gl.getAttribLocation(this.maskProgram, 'aPosition');
-    this.compositePosLoc = gl.getAttribLocation(this.compositeProgram, 'aPosition');
-
-    this.maskUniforms = {
-      uPrevMask: gl.getUniformLocation(this.maskProgram, 'uPrevMask'),
-      uPointer: gl.getUniformLocation(this.maskProgram, 'uPointer'),
-      uPrevPointer: gl.getUniformLocation(this.maskProgram, 'uPrevPointer'),
-      uAspect: gl.getUniformLocation(this.maskProgram, 'uAspect'),
-      uRadius: gl.getUniformLocation(this.maskProgram, 'uRadius'),
-      uDecay: gl.getUniformLocation(this.maskProgram, 'uDecay'),
-      uTime: gl.getUniformLocation(this.maskProgram, 'uTime'),
-      uActive: gl.getUniformLocation(this.maskProgram, 'uActive'),
-      uNoiseStrength: gl.getUniformLocation(this.maskProgram, 'uNoiseStrength'),
-      uNoiseScale: gl.getUniformLocation(this.maskProgram, 'uNoiseScale'),
-      uVelocity: gl.getUniformLocation(this.maskProgram, 'uVelocity'),
-      uVelocityScale: gl.getUniformLocation(this.maskProgram, 'uVelocityScale'),
-    };
-
-    this.compositeUniforms = {
-      uTopTexture: gl.getUniformLocation(this.compositeProgram, 'uTopTexture'),
-      uBottomTexture: gl.getUniformLocation(this.compositeProgram, 'uBottomTexture'),
-      uMaskTexture: gl.getUniformLocation(this.compositeProgram, 'uMaskTexture'),
-      uResolution: gl.getUniformLocation(this.compositeProgram, 'uResolution'),
-      uMaskTexel: gl.getUniformLocation(this.compositeProgram, 'uMaskTexel'),
-      uTopSize: gl.getUniformLocation(this.compositeProgram, 'uTopSize'),
-      uBottomSize: gl.getUniformLocation(this.compositeProgram, 'uBottomSize'),
-      uFit: gl.getUniformLocation(this.compositeProgram, 'uFit'),
-      uTime: gl.getUniformLocation(this.compositeProgram, 'uTime'),
-      uThreshold: gl.getUniformLocation(this.compositeProgram, 'uThreshold'),
-      uEdgeSoftness: gl.getUniformLocation(this.compositeProgram, 'uEdgeSoftness'),
-      uNoiseStrength: gl.getUniformLocation(this.compositeProgram, 'uNoiseStrength'),
-      uNoiseScale: gl.getUniformLocation(this.compositeProgram, 'uNoiseScale'),
-      uDistortion: gl.getUniformLocation(this.compositeProgram, 'uDistortion'),
-    };
+    this.advectionProg = buildShaderProgram(gl, ADVECTION_FRAGMENT_SHADER, [
+      'uVelocity',
+      'uSource',
+      'uVelTexelSize',
+      'uSourceTexelSize',
+      'uDt',
+      'uDissipation',
+    ]);
+    this.compositeProg = buildShaderProgram(gl, COMPOSITE_FRAGMENT_SHADER, [
+      'uTopTexture',
+      'uBottomTexture',
+      'uDye',
+      'uRevealSize',
+      'uThreshold',
+      'uEdgeWidth',
+      'uResolution',
+      'uTopSize',
+      'uBottomSize',
+      'uFit',
+    ]);
 
     this.topState = createMediaTextureState(gl, [255, 255, 255, 255]);
     this.bottomState = createMediaTextureState(gl, [10, 10, 10, 255]);
 
-    const { maskW, maskH } = this.computeMaskSize(
-      this.container.clientWidth || 640,
-      this.container.clientHeight || 360,
+    const initW = Math.max(1, this.container.clientWidth || 640);
+    const initH = Math.max(1, this.container.clientHeight || 360);
+    const simSize = this.computeGridSize(this.config.simResolution, initW, initH);
+    const dyeSize = this.computeGridSize(this.config.dyeResolution, initW, initH);
+
+    this.velocity = createDoubleFramebuffer(
+      gl,
+      simSize.w,
+      simSize.h,
+      this.floatFormat,
     );
-    this.fboA = createFramebufferTarget(gl, maskW, maskH);
-    this.fboB = createFramebufferTarget(gl, maskW, maskH);
+    this.pressure = createDoubleFramebuffer(
+      gl,
+      simSize.w,
+      simSize.h,
+      this.floatFormat,
+      gl.NEAREST,
+    );
+    this.dye = createDoubleFramebuffer(
+      gl,
+      dyeSize.w,
+      dyeSize.h,
+      this.floatFormat,
+    );
+    this.divergence = createFramebufferTarget(
+      gl,
+      simSize.w,
+      simSize.h,
+      this.floatFormat,
+      gl.NEAREST,
+    );
+    this.curl = createFramebufferTarget(
+      gl,
+      simSize.w,
+      simSize.h,
+      this.floatFormat,
+      gl.NEAREST,
+    );
 
     this.initReducedMotion();
     this.resize();
@@ -234,6 +298,74 @@ export class FluidMaskReveal {
     this.startLoop();
   }
 
+  private computeGridSize(
+    resolution: number,
+    cssW: number,
+    cssH: number,
+  ): { w: number; h: number } {
+    const safeRes = Math.max(32, Math.round(resolution));
+    const aspect = Math.max(0.1, cssW / Math.max(1, cssH));
+    if (aspect >= 1) {
+      return { w: Math.round(safeRes * aspect), h: safeRes };
+    }
+    return { w: safeRes, h: Math.round(safeRes / aspect) };
+  }
+
+  private recreateSimulationBuffers(cssW: number, cssH: number): void {
+    const { gl } = this;
+    const simSize = this.computeGridSize(this.config.simResolution, cssW, cssH);
+    const dyeSize = this.computeGridSize(this.config.dyeResolution, cssW, cssH);
+
+    if (
+      Math.abs(this.velocity.width - simSize.w) <= 8 &&
+      Math.abs(this.velocity.height - simSize.h) <= 8 &&
+      Math.abs(this.dye.width - dyeSize.w) <= 8 &&
+      Math.abs(this.dye.height - dyeSize.h) <= 8
+    ) {
+      return;
+    }
+
+    deleteDoubleFramebuffer(gl, this.velocity);
+    deleteDoubleFramebuffer(gl, this.pressure);
+    deleteDoubleFramebuffer(gl, this.dye);
+    deleteFramebufferTarget(gl, this.divergence);
+    deleteFramebufferTarget(gl, this.curl);
+
+    this.velocity = createDoubleFramebuffer(
+      gl,
+      simSize.w,
+      simSize.h,
+      this.floatFormat,
+    );
+    this.pressure = createDoubleFramebuffer(
+      gl,
+      simSize.w,
+      simSize.h,
+      this.floatFormat,
+      gl.NEAREST,
+    );
+    this.dye = createDoubleFramebuffer(
+      gl,
+      dyeSize.w,
+      dyeSize.h,
+      this.floatFormat,
+    );
+    this.divergence = createFramebufferTarget(
+      gl,
+      simSize.w,
+      simSize.h,
+      this.floatFormat,
+      gl.NEAREST,
+    );
+    this.curl = createFramebufferTarget(
+      gl,
+      simSize.w,
+      simSize.h,
+      this.floatFormat,
+      gl.NEAREST,
+    );
+  }
+
   private initReducedMotion(): void {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -244,17 +376,6 @@ export class FluidMaskReveal {
   private onReducedMotionChange = (e: MediaQueryListEvent): void => {
     this.prefersReducedMotion = e.matches;
   };
-
-  private computeMaskSize(cssW: number, cssH: number): { maskW: number; maskH: number } {
-    const safeW = Math.max(1, cssW);
-    const safeH = Math.max(1, cssH);
-    const maxDim = 640;
-    const scale = Math.min(0.65, maxDim / Math.max(safeW, safeH));
-    return {
-      maskW: Math.max(64, Math.round(safeW * scale)),
-      maskH: Math.max(64, Math.round(safeH * scale)),
-    };
-  }
 
   private attachListeners(): void {
     if (this.listenersAttached) return;
@@ -299,13 +420,12 @@ export class FluidMaskReveal {
   };
 
   private onPointerLeave = (): void => {
-    this.pointerActive = false;
     this.hasPointerMoved = false;
-    this.velocity = 0;
+    this.pointerMovedThisFrame = false;
   };
 
   /**
-   * Programmatically move the reveal brush using normalized container coordinates.
+   * Programmatically inject pointer motion using normalized container coordinates.
    * `x`: 0 (left) to 1 (right), `y`: 0 (bottom) to 1 (top).
    */
   public setPointer(x: number, y: number): void {
@@ -317,42 +437,49 @@ export class FluidMaskReveal {
       this.pointerY = cy;
       this.prevPointerX = cx;
       this.prevPointerY = cy;
-      this.targetPointerX = cx;
-      this.targetPointerY = cy;
       this.hasPointerMoved = true;
-    } else {
-      this.targetPointerX = cx;
-      this.targetPointerY = cy;
+      return;
     }
-    this.pointerActive = true;
+
+    this.pointerX = cx;
+    this.pointerY = cy;
+    this.pointerMovedThisFrame = true;
   }
 
-  /** Deactivate the brush and let the current mask smoothly contract away. */
+  /** Reset pointer tracking so the next move starts cleanly without a jump splat. */
   public releasePointer(): void {
-    this.pointerActive = false;
     this.hasPointerMoved = false;
-    this.velocity = 0;
+    this.pointerMovedThisFrame = false;
   }
 
-  /** Immediately clear the mask trail. */
+  /** Immediately clear all velocity, pressure, and dye buffers. */
   public clear(): void {
     const { gl } = this;
-    for (const target of [this.fboA, this.fboB]) {
+    const targets = [
+      this.velocity.read,
+      this.velocity.write,
+      this.pressure.read,
+      this.pressure.write,
+      this.dye.read,
+      this.dye.write,
+      this.divergence,
+      this.curl,
+    ];
+    for (const target of targets) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
       gl.viewport(0, 0, target.width, target.height);
       gl.clearColor(0, 0, 0, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.velocity = 0;
-    this.renderComposite(this.elapsedSeconds());
+    this.renderComposite();
   }
 
   /** Replace the top (default visible) layer at runtime. */
   public setTopLayer(source: LayerSource): void {
     bindLayerSource(this.gl, this.topState, source, () => {
       if (!this.destroyed) {
-        this.renderComposite(this.elapsedSeconds());
+        this.renderComposite();
       }
     });
   }
@@ -361,15 +488,17 @@ export class FluidMaskReveal {
   public setBottomLayer(source: LayerSource): void {
     bindLayerSource(this.gl, this.bottomState, source, () => {
       if (!this.destroyed) {
-        this.renderComposite(this.elapsedSeconds());
+        this.renderComposite();
       }
     });
   }
 
-  /** Update effect configuration options live. */
+  /** Update fluid simulation or compositing parameters live. */
   public updateOptions(partial: Partial<FluidMaskRevealConfig>): void {
     const prevDpr = this.config.dpr;
     const prevInteractive = this.config.interactive;
+    const prevSim = this.config.simResolution;
+    const prevDye = this.config.dyeResolution;
 
     this.config = { ...this.config, ...partial };
 
@@ -382,12 +511,16 @@ export class FluidMaskReveal {
       }
     }
 
-    if (this.config.dpr !== prevDpr) {
+    if (
+      this.config.dpr !== prevDpr ||
+      this.config.simResolution !== prevSim ||
+      this.config.dyeResolution !== prevDye
+    ) {
       this.resize();
     }
   }
 
-  /** Recompute canvas and mask FBO sizes from the container element. */
+  /** Recompute canvas and simulation buffer sizes from the container element. */
   public resize(): void {
     if (this.destroyed) return;
     const rect = this.container.getBoundingClientRect();
@@ -405,18 +538,8 @@ export class FluidMaskReveal {
     this.width = targetW;
     this.height = targetH;
 
-    const { maskW, maskH } = this.computeMaskSize(cssW, cssH);
-    if (
-      Math.abs(this.fboA.width - maskW) > 16 ||
-      Math.abs(this.fboA.height - maskH) > 16
-    ) {
-      deleteFramebufferTarget(this.gl, this.fboA);
-      deleteFramebufferTarget(this.gl, this.fboB);
-      this.fboA = createFramebufferTarget(this.gl, maskW, maskH);
-      this.fboB = createFramebufferTarget(this.gl, maskW, maskH);
-    }
-
-    this.renderComposite(this.elapsedSeconds());
+    this.recreateSimulationBuffers(cssW, cssH);
+    this.renderComposite();
   }
 
   /** Pause the render loop. */
@@ -466,22 +589,300 @@ export class FluidMaskReveal {
     disposeOwnedMedia(this.bottomState);
     gl.deleteTexture(this.topState.texture);
     gl.deleteTexture(this.bottomState.texture);
-    deleteFramebufferTarget(gl, this.fboA);
-    deleteFramebufferTarget(gl, this.fboB);
+
+    deleteDoubleFramebuffer(gl, this.velocity);
+    deleteDoubleFramebuffer(gl, this.pressure);
+    deleteDoubleFramebuffer(gl, this.dye);
+    deleteFramebufferTarget(gl, this.divergence);
+    deleteFramebufferTarget(gl, this.curl);
+
     gl.deleteBuffer(this.quadBuffer);
-    gl.deleteProgram(this.maskProgram);
-    gl.deleteProgram(this.compositeProgram);
+    for (const p of [
+      this.splatProg,
+      this.clearProg,
+      this.curlProg,
+      this.vorticityProg,
+      this.divergenceProg,
+      this.pressureProg,
+      this.gradientSubtractProg,
+      this.advectionProg,
+      this.compositeProg,
+    ]) {
+      gl.deleteProgram(p.program);
+    }
 
     this.canvas.remove();
-  }
-
-  private elapsedSeconds(): number {
-    return (performance.now() - this.startTime) * 0.001;
   }
 
   private startLoop(): void {
     if (this.rafId !== null || this.destroyed || this.paused) return;
     this.rafId = requestAnimationFrame(this.tick);
+  }
+
+  private drawToTarget(prog: ShaderProgram, target: FramebufferTarget | null): void {
+    const { gl } = this;
+    if (target) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+      gl.viewport(0, 0, target.width, target.height);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.width, this.height);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
+    gl.enableVertexAttribArray(prog.posLoc);
+    gl.vertexAttribPointer(prog.posLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  private bindTexture(unit: number, texture: WebGLTexture, uniform: WebGLUniformLocation | null): void {
+    const { gl } = this;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(uniform, unit);
+  }
+
+  private splat(x: number, y: number, dx: number, dy: number, dyeStrength: number): void {
+    const { gl, splatProg } = this;
+    const aspect = this.width / Math.max(1, this.height);
+
+    // 1. Velocity splat (unclamped signed vector).
+    gl.useProgram(splatProg.program);
+    this.bindTexture(0, this.velocity.read.texture, splatProg.uniforms.uTarget);
+    gl.uniform1f(splatProg.uniforms.uAspectRatio, aspect);
+    gl.uniform2f(splatProg.uniforms.uPoint, x, y);
+    gl.uniform3f(
+      splatProg.uniforms.uColor,
+      dx * this.config.splatForce,
+      dy * this.config.splatForce,
+      0,
+    );
+    gl.uniform1f(splatProg.uniforms.uRadius, this.config.splatRadius);
+    gl.uniform1f(splatProg.uniforms.uClampMax, 0.0);
+    this.drawToTarget(splatProg, this.velocity.write);
+    this.velocity.swap();
+
+    // 2. Dye splat (generous clamp so puffs billow richly without lingering forever).
+    this.bindTexture(0, this.dye.read.texture, splatProg.uniforms.uTarget);
+    gl.uniform3f(
+      splatProg.uniforms.uColor,
+      dyeStrength,
+      dyeStrength,
+      dyeStrength,
+    );
+    gl.uniform1f(splatProg.uniforms.uClampMax, 2.2);
+    this.drawToTarget(splatProg, this.dye.write);
+    this.dye.swap();
+  }
+
+  private injectPointerSplats(): void {
+    if (!this.pointerMovedThisFrame) return;
+    this.pointerMovedThisFrame = false;
+
+    const dx = this.pointerX - this.prevPointerX;
+    const dy = this.pointerY - this.prevPointerY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 0.0004) {
+      // Sub-step long jumps so fast mouse sweeps stay continuous.
+      const steps = Math.min(8, Math.max(1, Math.ceil(dist / 0.022)));
+      const stepDx = dx / steps;
+      const stepDy = dy / steps;
+      const dyePerStep = 0.85 / Math.sqrt(steps);
+
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const sx = this.prevPointerX + dx * t;
+        const sy = this.prevPointerY + dy * t;
+        this.splat(sx, sy, stepDx, stepDy, dyePerStep);
+      }
+    }
+
+    this.prevPointerX = this.pointerX;
+    this.prevPointerY = this.pointerY;
+  }
+
+  private stepFluid(dt: number, reduced: boolean): void {
+    const { gl } = this;
+
+    // 1. Curl
+    gl.useProgram(this.curlProg.program);
+    gl.uniform2f(
+      this.curlProg.uniforms.uTexelSize,
+      this.velocity.texelSizeX,
+      this.velocity.texelSizeY,
+    );
+    this.bindTexture(0, this.velocity.read.texture, this.curlProg.uniforms.uVelocity);
+    this.drawToTarget(this.curlProg, this.curl);
+
+    // 2. Vorticity confinement
+    const curlStrength = reduced ? 0 : this.config.curlStrength;
+    if (curlStrength > 0) {
+      gl.useProgram(this.vorticityProg.program);
+      gl.uniform2f(
+        this.vorticityProg.uniforms.uTexelSize,
+        this.velocity.texelSizeX,
+        this.velocity.texelSizeY,
+      );
+      gl.uniform1f(this.vorticityProg.uniforms.uCurlStrength, curlStrength);
+      gl.uniform1f(this.vorticityProg.uniforms.uDt, dt);
+      this.bindTexture(
+        0,
+        this.velocity.read.texture,
+        this.vorticityProg.uniforms.uVelocity,
+      );
+      this.bindTexture(1, this.curl.texture, this.vorticityProg.uniforms.uCurl);
+      this.drawToTarget(this.vorticityProg, this.velocity.write);
+      this.velocity.swap();
+    }
+
+    // 3. Semi-Lagrangian velocity advection
+    const velDissip = Math.pow(
+      Math.max(0.1, Math.min(0.9999, this.config.velocityDissipation)),
+      dt * 60,
+    );
+    gl.useProgram(this.advectionProg.program);
+    gl.uniform2f(
+      this.advectionProg.uniforms.uVelTexelSize,
+      this.velocity.texelSizeX,
+      this.velocity.texelSizeY,
+    );
+    gl.uniform2f(
+      this.advectionProg.uniforms.uSourceTexelSize,
+      this.velocity.texelSizeX,
+      this.velocity.texelSizeY,
+    );
+    gl.uniform1f(this.advectionProg.uniforms.uDt, dt);
+    gl.uniform1f(this.advectionProg.uniforms.uDissipation, velDissip);
+    this.bindTexture(
+      0,
+      this.velocity.read.texture,
+      this.advectionProg.uniforms.uVelocity,
+    );
+    this.bindTexture(
+      1,
+      this.velocity.read.texture,
+      this.advectionProg.uniforms.uSource,
+    );
+    this.drawToTarget(this.advectionProg, this.velocity.write);
+    this.velocity.swap();
+
+    // 4. Semi-Lagrangian dye advection
+    const dyeDecayBase = reduced
+      ? Math.min(this.config.dyeDissipation, 0.94)
+      : this.config.dyeDissipation;
+    const dyeDissip = Math.pow(
+      Math.max(0.1, Math.min(0.9999, dyeDecayBase)),
+      dt * 60,
+    );
+    gl.uniform2f(
+      this.advectionProg.uniforms.uSourceTexelSize,
+      this.dye.texelSizeX,
+      this.dye.texelSizeY,
+    );
+    gl.uniform1f(this.advectionProg.uniforms.uDissipation, dyeDissip);
+    this.bindTexture(
+      0,
+      this.velocity.read.texture,
+      this.advectionProg.uniforms.uVelocity,
+    );
+    this.bindTexture(1, this.dye.read.texture, this.advectionProg.uniforms.uSource);
+    this.drawToTarget(this.advectionProg, this.dye.write);
+    this.dye.swap();
+
+    // 5. Divergence
+    gl.useProgram(this.divergenceProg.program);
+    gl.uniform2f(
+      this.divergenceProg.uniforms.uTexelSize,
+      this.velocity.texelSizeX,
+      this.velocity.texelSizeY,
+    );
+    this.bindTexture(
+      0,
+      this.velocity.read.texture,
+      this.divergenceProg.uniforms.uVelocity,
+    );
+    this.drawToTarget(this.divergenceProg, this.divergence);
+
+    // 6. Clear pressure before Jacobi projection for clean laminar billows
+    gl.useProgram(this.clearProg.program);
+    gl.uniform1f(this.clearProg.uniforms.uValue, 0.0);
+    this.bindTexture(0, this.pressure.read.texture, this.clearProg.uniforms.uTexture);
+    this.drawToTarget(this.clearProg, this.pressure.write);
+    this.pressure.swap();
+
+    // 7. Pressure Jacobi iterations
+    gl.useProgram(this.pressureProg.program);
+    gl.uniform2f(
+      this.pressureProg.uniforms.uTexelSize,
+      this.velocity.texelSizeX,
+      this.velocity.texelSizeY,
+    );
+    this.bindTexture(
+      1,
+      this.divergence.texture,
+      this.pressureProg.uniforms.uDivergence,
+    );
+    const iterations = Math.max(1, Math.round(this.config.pressureIterations));
+    for (let i = 0; i < iterations; i++) {
+      this.bindTexture(
+        0,
+        this.pressure.read.texture,
+        this.pressureProg.uniforms.uPressure,
+      );
+      this.drawToTarget(this.pressureProg, this.pressure.write);
+      this.pressure.swap();
+    }
+
+    // 8. Gradient subtraction (enforce incompressible velocity field)
+    gl.useProgram(this.gradientSubtractProg.program);
+    gl.uniform2f(
+      this.gradientSubtractProg.uniforms.uTexelSize,
+      this.velocity.texelSizeX,
+      this.velocity.texelSizeY,
+    );
+    this.bindTexture(
+      0,
+      this.pressure.read.texture,
+      this.gradientSubtractProg.uniforms.uPressure,
+    );
+    this.bindTexture(
+      1,
+      this.velocity.read.texture,
+      this.gradientSubtractProg.uniforms.uVelocity,
+    );
+    this.drawToTarget(this.gradientSubtractProg, this.velocity.write);
+    this.velocity.swap();
+  }
+
+  private renderComposite(): void {
+    const { gl, compositeProg } = this;
+    gl.useProgram(compositeProg.program);
+
+    this.bindTexture(0, this.topState.texture, compositeProg.uniforms.uTopTexture);
+    this.bindTexture(
+      1,
+      this.bottomState.texture,
+      compositeProg.uniforms.uBottomTexture,
+    );
+    this.bindTexture(2, this.dye.read.texture, compositeProg.uniforms.uDye);
+
+    gl.uniform1f(compositeProg.uniforms.uRevealSize, this.config.revealSize);
+    gl.uniform1f(compositeProg.uniforms.uThreshold, this.config.threshold);
+    gl.uniform1f(compositeProg.uniforms.uEdgeWidth, this.config.edgeWidth);
+    gl.uniform2f(compositeProg.uniforms.uResolution, this.width, this.height);
+    gl.uniform2f(
+      compositeProg.uniforms.uTopSize,
+      this.topState.width,
+      this.topState.height,
+    );
+    gl.uniform2f(
+      compositeProg.uniforms.uBottomSize,
+      this.bottomState.width,
+      this.bottomState.height,
+    );
+    gl.uniform1i(compositeProg.uniforms.uFit, this.config.fit === 'contain' ? 1 : 0);
+
+    this.drawToTarget(compositeProg, null);
   }
 
   private tick = (now: number): void => {
@@ -490,14 +891,12 @@ export class FluidMaskReveal {
       return;
     }
 
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) * 0.001));
+    const dt = Math.min(0.01667, Math.max(0.001, (now - this.lastFrameTime) * 0.001));
     this.lastFrameTime = now;
 
-    const elapsed = (now - this.startTime) * 0.001;
     const reduced =
       this.config.reducedMotion === 'respect' && this.prefersReducedMotion;
 
-    // Upload dynamic media textures (videos / animated canvases).
     if (this.topState.dynamic) {
       uploadElementToTexture(this.gl, this.topState);
     }
@@ -505,119 +904,10 @@ export class FluidMaskReveal {
       uploadElementToTexture(this.gl, this.bottomState);
     }
 
-    // Smooth pointer interpolation so strokes glide fluidly.
-    this.prevPointerX = this.pointerX;
-    this.prevPointerY = this.pointerY;
-
-    const follow = reduced ? 1 : 1 - Math.exp(-dt * 26);
-    this.pointerX += (this.targetPointerX - this.pointerX) * follow;
-    this.pointerY += (this.targetPointerY - this.pointerY) * follow;
-
-    const dx = this.pointerX - this.prevPointerX;
-    const dy = this.pointerY - this.prevPointerY;
-    const instantSpeed = Math.hypot(dx, dy) / dt;
-    this.velocity += (instantSpeed - this.velocity) * Math.min(1, dt * 12);
-
-    this.updateMaskPass(elapsed, dt, reduced);
-    this.renderComposite(reduced ? 0 : elapsed);
+    this.injectPointerSplats();
+    this.stepFluid(dt, reduced);
+    this.renderComposite();
 
     this.rafId = requestAnimationFrame(this.tick);
   };
-
-  private updateMaskPass(elapsed: number, dt: number, reduced: boolean): void {
-    const { gl } = this;
-
-    // Frame-rate independent decay normalized to 60fps.
-    const decayRate = reduced ? Math.min(this.config.decay, 0.88) : this.config.decay;
-    const frameDecay = Math.pow(Math.max(0.01, Math.min(0.999, decayRate)), dt * 60);
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboB.fbo);
-    gl.viewport(0, 0, this.fboB.width, this.fboB.height);
-    gl.useProgram(this.maskProgram);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
-    gl.enableVertexAttribArray(this.maskPosLoc);
-    gl.vertexAttribPointer(this.maskPosLoc, 2, gl.FLOAT, false, 0, 0);
-
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.fboA.texture);
-    gl.uniform1i(this.maskUniforms.uPrevMask, 0);
-
-    gl.uniform2f(this.maskUniforms.uPointer, this.pointerX, this.pointerY);
-    gl.uniform2f(this.maskUniforms.uPrevPointer, this.prevPointerX, this.prevPointerY);
-    gl.uniform1f(this.maskUniforms.uAspect, this.width / Math.max(1, this.height));
-    gl.uniform1f(this.maskUniforms.uRadius, this.config.radius);
-    gl.uniform1f(this.maskUniforms.uDecay, frameDecay);
-    gl.uniform1f(this.maskUniforms.uTime, reduced ? 0 : elapsed);
-    gl.uniform1f(this.maskUniforms.uActive, this.pointerActive ? 1.0 : 0.0);
-    gl.uniform1f(
-      this.maskUniforms.uNoiseStrength,
-      reduced ? 0.12 : this.config.noiseStrength,
-    );
-    gl.uniform1f(this.maskUniforms.uNoiseScale, this.config.noiseScale);
-    gl.uniform1f(this.maskUniforms.uVelocity, this.velocity);
-    gl.uniform1f(this.maskUniforms.uVelocityScale, this.config.velocityScale);
-
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-
-    // Ping-pong swap.
-    const tmp = this.fboA;
-    this.fboA = this.fboB;
-    this.fboB = tmp;
-  }
-
-  private renderComposite(elapsed: number): void {
-    const { gl } = this;
-    const reduced =
-      this.config.reducedMotion === 'respect' && this.prefersReducedMotion;
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.width, this.height);
-    gl.useProgram(this.compositeProgram);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
-    gl.enableVertexAttribArray(this.compositePosLoc);
-    gl.vertexAttribPointer(this.compositePosLoc, 2, gl.FLOAT, false, 0, 0);
-
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.topState.texture);
-    gl.uniform1i(this.compositeUniforms.uTopTexture, 0);
-
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.bottomState.texture);
-    gl.uniform1i(this.compositeUniforms.uBottomTexture, 1);
-
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, this.fboA.texture);
-    gl.uniform1i(this.compositeUniforms.uMaskTexture, 2);
-
-    gl.uniform2f(this.compositeUniforms.uResolution, this.width, this.height);
-    gl.uniform2f(
-      this.compositeUniforms.uMaskTexel,
-      1 / Math.max(1, this.fboA.width),
-      1 / Math.max(1, this.fboA.height),
-    );
-    gl.uniform2f(this.compositeUniforms.uTopSize, this.topState.width, this.topState.height);
-    gl.uniform2f(
-      this.compositeUniforms.uBottomSize,
-      this.bottomState.width,
-      this.bottomState.height,
-    );
-    gl.uniform1i(this.compositeUniforms.uFit, this.config.fit === 'contain' ? 1 : 0);
-    gl.uniform1f(this.compositeUniforms.uTime, elapsed);
-    gl.uniform1f(this.compositeUniforms.uThreshold, this.config.threshold);
-    gl.uniform1f(this.compositeUniforms.uEdgeSoftness, this.config.edgeSoftness);
-    gl.uniform1f(
-      this.compositeUniforms.uNoiseStrength,
-      reduced ? 0.1 : this.config.noiseStrength,
-    );
-    gl.uniform1f(this.compositeUniforms.uNoiseScale, this.config.noiseScale);
-    gl.uniform1f(
-      this.compositeUniforms.uDistortion,
-      reduced ? 0 : this.config.distortion,
-    );
-
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }
 }

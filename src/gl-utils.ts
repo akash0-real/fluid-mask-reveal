@@ -2,11 +2,30 @@ import type { LayerSource } from './types';
 
 export type GLContext = WebGL2RenderingContext | WebGLRenderingContext;
 
+export interface FloatTextureFormat {
+  internalFormat: number;
+  format: number;
+  type: number;
+  filter: number;
+}
+
 export interface FramebufferTarget {
   fbo: WebGLFramebuffer;
   texture: WebGLTexture;
   width: number;
   height: number;
+  texelSizeX: number;
+  texelSizeY: number;
+}
+
+export interface DoubleFramebufferTarget {
+  read: FramebufferTarget;
+  write: FramebufferTarget;
+  width: number;
+  height: number;
+  texelSizeX: number;
+  texelSizeY: number;
+  swap(): void;
 }
 
 export interface MediaTextureState {
@@ -20,10 +39,17 @@ export interface MediaTextureState {
   version: number;
 }
 
+function isWebGL2(gl: GLContext): gl is WebGL2RenderingContext {
+  return (
+    typeof WebGL2RenderingContext !== 'undefined' &&
+    gl instanceof WebGL2RenderingContext
+  );
+}
+
 export function createWebGLContext(canvas: HTMLCanvasElement): GLContext | null {
   const attributes: WebGLContextAttributes = {
     alpha: false,
-    antialias: true,
+    antialias: false,
     depth: false,
     stencil: false,
     powerPreference: 'high-performance',
@@ -35,6 +61,119 @@ export function createWebGLContext(canvas: HTMLCanvasElement): GLContext | null 
     canvas.getContext('webgl', attributes) ||
     (canvas.getContext('experimental-webgl', attributes) as WebGLRenderingContext | null)
   );
+}
+
+function testRenderableFormat(
+  gl: GLContext,
+  internalFormat: number,
+  format: number,
+  type: number,
+): boolean {
+  const texture = gl.createTexture();
+  if (!texture) return false;
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, 4, 4, 0, format, type, null);
+
+  const fbo = gl.createFramebuffer();
+  if (!fbo) {
+    gl.deleteTexture(texture);
+    return false;
+  }
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    0,
+  );
+  const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.deleteFramebuffer(fbo);
+  gl.deleteTexture(texture);
+
+  return status === gl.FRAMEBUFFER_COMPLETE;
+}
+
+/**
+ * Detects the best renderable signed floating-point texture format for
+ * Navier-Stokes velocity, pressure, and dye framebuffers.
+ */
+export function getFloatTextureFormat(gl: GLContext): FloatTextureFormat {
+  if (isWebGL2(gl)) {
+    gl.getExtension('EXT_color_buffer_float');
+    gl.getExtension('EXT_color_buffer_half_float');
+    const linearExt = gl.getExtension('OES_texture_float_linear');
+    const filter = linearExt ? gl.LINEAR : gl.NEAREST;
+
+    if (testRenderableFormat(gl, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)) {
+      return {
+        internalFormat: gl.RGBA16F,
+        format: gl.RGBA,
+        type: gl.HALF_FLOAT,
+        filter,
+      };
+    }
+
+    if (testRenderableFormat(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT)) {
+      return {
+        internalFormat: gl.RGBA32F,
+        format: gl.RGBA,
+        type: gl.FLOAT,
+        filter,
+      };
+    }
+  } else {
+    const halfFloatExt = gl.getExtension('OES_texture_half_float');
+    gl.getExtension('EXT_color_buffer_half_float');
+    const halfLinearExt = gl.getExtension('OES_texture_half_float_linear');
+
+    if (
+      halfFloatExt &&
+      testRenderableFormat(
+        gl,
+        gl.RGBA,
+        gl.RGBA,
+        halfFloatExt.HALF_FLOAT_OES,
+      )
+    ) {
+      return {
+        internalFormat: gl.RGBA,
+        format: gl.RGBA,
+        type: halfFloatExt.HALF_FLOAT_OES,
+        filter: halfLinearExt ? gl.LINEAR : gl.NEAREST,
+      };
+    }
+
+    const floatExt = gl.getExtension('OES_texture_float');
+    const floatLinearExt = gl.getExtension('OES_texture_float_linear');
+    if (floatExt && testRenderableFormat(gl, gl.RGBA, gl.RGBA, gl.FLOAT)) {
+      return {
+        internalFormat: gl.RGBA,
+        format: gl.RGBA,
+        type: gl.FLOAT,
+        filter: floatLinearExt ? gl.LINEAR : gl.NEAREST,
+      };
+    }
+  }
+
+  // Last-resort unsigned-byte fallback (fluid velocities cannot go negative).
+  console.warn(
+    '[FluidMaskReveal] Floating-point render targets unavailable; falling back to RGBA8.',
+  );
+  return {
+    internalFormat: gl.RGBA,
+    format: gl.RGBA,
+    type: gl.UNSIGNED_BYTE,
+    filter: gl.LINEAR,
+  };
 }
 
 export function compileShader(
@@ -108,9 +247,12 @@ export function createFramebufferTarget(
   gl: GLContext,
   width: number,
   height: number,
+  fmt: FloatTextureFormat,
+  filterOverride?: number,
 ): FramebufferTarget {
   const safeW = Math.max(1, Math.round(width));
   const safeH = Math.max(1, Math.round(height));
+  const filter = filterOverride ?? fmt.filter;
 
   const texture = gl.createTexture();
   if (!texture) {
@@ -118,20 +260,20 @@ export function createFramebufferTarget(
   }
 
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   gl.texImage2D(
     gl.TEXTURE_2D,
     0,
-    gl.RGBA,
+    fmt.internalFormat,
     safeW,
     safeH,
     0,
-    gl.RGBA,
-    gl.UNSIGNED_BYTE,
+    fmt.format,
+    fmt.type,
     null,
   );
 
@@ -157,7 +299,43 @@ export function createFramebufferTarget(
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.bindTexture(gl.TEXTURE_2D, null);
 
-  return { fbo, texture, width: safeW, height: safeH };
+  return {
+    fbo,
+    texture,
+    width: safeW,
+    height: safeH,
+    texelSizeX: 1 / safeW,
+    texelSizeY: 1 / safeH,
+  };
+}
+
+export function createDoubleFramebuffer(
+  gl: GLContext,
+  width: number,
+  height: number,
+  fmt: FloatTextureFormat,
+  filterOverride?: number,
+): DoubleFramebufferTarget {
+  let read = createFramebufferTarget(gl, width, height, fmt, filterOverride);
+  let write = createFramebufferTarget(gl, width, height, fmt, filterOverride);
+
+  return {
+    get read() {
+      return read;
+    },
+    get write() {
+      return write;
+    },
+    width: read.width,
+    height: read.height,
+    texelSizeX: read.texelSizeX,
+    texelSizeY: read.texelSizeY,
+    swap() {
+      const tmp = read;
+      read = write;
+      write = tmp;
+    },
+  };
 }
 
 export function deleteFramebufferTarget(
@@ -167,6 +345,15 @@ export function deleteFramebufferTarget(
   if (!target) return;
   gl.deleteFramebuffer(target.fbo);
   gl.deleteTexture(target.texture);
+}
+
+export function deleteDoubleFramebuffer(
+  gl: GLContext,
+  target: DoubleFramebufferTarget | null,
+): void {
+  if (!target) return;
+  deleteFramebufferTarget(gl, target.read);
+  deleteFramebufferTarget(gl, target.write);
 }
 
 export function createMediaTextureState(
